@@ -36,6 +36,9 @@ streamlit run dashboard.py
 scripts\sync_y_alertas.bat
 ```
 
+Lo que muestra cada paso queda en `data\sync_y_alertas.log` (la corrida anterior, en
+`data\sync_y_alertas_anterior.log`). Sale con 0 si anduvo todo, 1 si falló MSPA y 2 si falló otro paso.
+
 ---
 
 ## Gestión de usuarios

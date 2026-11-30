@@ -1,7 +1,7 @@
 {
   "proyecto": "alerta-de-fluctuacion",
   "que_es": "Detección temprana de riesgo de fuga de vendedores. Score 1-10 por vendedor, alertas por mail, dashboard Streamlit para gerencia y supervisores.",
-  "actualizado": "2026-11-25",
+  "actualizado": "2026-11-30",
   "repositorio": "elterco2012-dev/alerta-de-fluctuacion",
   "ramas": {
     "produccion": "main: es lo que corre en la VM (se aplica con git pull y, para el tablero, scripts\\programar_dashboard.bat)",
@@ -73,11 +73,80 @@
       "cuando": "todos los días a las 08:00",
       "que_hace": "revisa que las tareas de alerta sigan siendo suyas (tareas_propias.py) → sync Informix + Reactor + SUN → snapshot de scores → alertas por mail",
       "dependencia": "requiere que la sesión del usuario esté abierta a las 08:00: un reinicio antes de esa hora deja ese día sin alertas. Informar a Sistemas.",
+      "log": "data\\sync_y_alertas.log (lo que muestra cada paso de la última corrida; desde el 30/11, antes no quedaba registro) y data\\sync_y_alertas_anterior.log (la corrida anterior)",
+      "resultado": "el «Resultado de la última ejecución» del Programador de tareas: 0 anduvo todo; 1 falló MSPA y no corrió nada más; 2 terminó, pero falló algún paso (ver el registro)",
       "recrear": "scripts\\programar_alertas.bat, con la cuenta del usuario que la va a tener: usa Register-ScheduledTask (schtasks /Create está bloqueado por la protección anti-persistencia de la VM) y se niega a tocar una tarea con ese nombre que no ejecute el sync_y_alertas.bat de esta carpeta",
       "script": "scripts\\sync_y_alertas.bat"
     }
   ],
   "vigila_sus_tareas": "scripts\\tareas_propias.py mira qué ejecutan WurthAlertasTablero y WurthAlertas y con qué cuenta corren, y lo compara con lo de arriba (solo lee). La corrida diaria lo corre primero y, si una cambió o no está, le manda un mail a Sistemas (AVISOS_TO en .env) con el Outlook de la sesión. El supervisor del tablero también lo intenta cada 30 minutos, pero LOCAL SERVICE no ve las tareas del Programador (Get-ScheduledTask no le devuelve ni la suya, 25/11): anota «no se pudo leer» en data\\vigilante.log, así que en la práctica las vigila la corrida diaria. El último resultado queda en data\\tareas_propias.json",
+  "corridas": [
+    {
+      "nombre": "El tablero",
+      "que_hace": "scripts\\supervisor_dashboard.py (con pythonw, sin ventana) levanta el tablero (dashboard.py con Streamlit, en el 8501), le pide /_stcore/health cada 2 minutos y lo reinicia si no está corriendo o si no responde dos veces seguidas. Solo cierra sus propios procesos, buscando C:\\alerta-de-fluctuacion\\dashboard.py en la línea de comando: si el 8501 lo ocupa otro, lo anota y no lo toca. El tablero lee solo data\\wurth.db (lo que dejó la corrida diaria) y recarga los datos cada 5 minutos; nunca consulta MSPA, SUN ni Reactor. Cada 30 minutos el supervisor intenta además revisar las tareas (ver «La vigilancia de las tareas propias»)",
+      "cuando": "siempre: la tarea arranca con la VM (1 minuto de demora) y se dispara cada 15 minutos; si el supervisor ya está andando, el disparo se ignora",
+      "tarea": "WurthAlertasTablero",
+      "cuenta": "LOCAL SERVICE, sin privilegios ni contraseña (nunca SYSTEM); corre aunque nadie tenga la sesión iniciada",
+      "lee": "data\\wurth.db; para el ingreso, data\\auth.json y data\\sesion.key",
+      "genera": "las intervenciones que se cargan en el tablero, en data\\wurth.db; data\\vigilante.log (lo que hace el supervisor: arranques, reinicios y errores), data\\streamlit.log (la salida del tablero) y data\\auth_fails.json (los ingresos fallidos)",
+      "afecta_a": "el tablero de gerencia, directores y supervisores, con todas sus pantallas (puerto 8501, red interna)",
+      "si_falla": "el supervisor reinicia el tablero solo (a los 2 controles sin respuesta, unos 4 minutos); si se cae el supervisor, la tarea lo vuelve a levantar en 15 minutos como mucho. No manda mails: todo queda en data\\vigilante.log. Si anda pero muestra datos viejos, el problema está en la corrida diaria: el «Actualizado» del encabezado es la hora en que el tablero leyó la base, no la del último sync. Después de un git pull, sigue con el código viejo hasta correr scripts\\programar_dashboard.bat como administrador",
+      "donde_mirar": "data\\vigilante.log y data\\streamlit.log; en la misma VM, que el 8501 responda /_stcore/health",
+      "estado": "prendida desde el 24/11/2026"
+    },
+    {
+      "nombre": "La corrida diaria: sincronización de MSPA, Reactor y SUN",
+      "que_hace": "scripts\\sync_y_alertas.bat corre en este orden: 1) tareas_propias.py --avisar (ver «La vigilancia de las tareas propias»); 2) sincronizar_informix.py: de los últimos 18 meses, ventas, plan, cartera, clientes nuevos y días con venta, desde MSPA (y los días hábiles, desde Reactor), más las fechas de ingreso y egreso de los vendedores y el riesgo de cada grupo; 3) sincronizar_reactor.py: visitas, llamadas, acompañamiento del supervisor y ausencias, desde Reactor; 4) sincronizar_sundb.py: la cobranza, desde SUN; 5) snapshot_mensual.py y 6) enviar_alertas.py (las dos de abajo). Los pasos 2 a 4 van con el Python de 32 bits (el ODBC), solo con SELECT (src/solo_lectura.py), y vuelcan todo en data\\wurth.db. Lo que muestra cada paso queda en el registro",
+      "cuando": "todos los días a las 08:00, también sábados y domingos",
+      "tarea": "WurthAlertas (scripts\\sync_y_alertas.bat)",
+      "cuenta": "la cuenta de la tarea, en su sesión abierta (los DSN y el Outlook son de esa sesión); en SUN, el usuario de solo lectura de claves\\.env",
+      "lee": "MSPA (DSN MSPA), Reactor (DSN Wurth Reactor Produccion) y SUN (DSN SUNDB), solo con SELECT; claves\\.env",
+      "genera": "en data\\wurth.db: ventas_mensual (con la cobranza de SUN), balanza_clientes, actividad_mensual, acompanamiento_mensual, ausencias_mensual, las fechas de los vendedores y el riesgo de los grupos. El registro, en data\\sync_y_alertas.log (el de la corrida anterior pasa a data\\sync_y_alertas_anterior.log)",
+      "afecta_a": "todo el tablero (los puntajes salen de data\\wurth.db) y el mail de alertas del mismo día",
+      "si_falla": "No reintenta: la próxima es al otro día a las 08:00. Si falla MSPA, corta ahí: ese día no hay datos nuevos, ni snapshot, ni mail (resultado 1). Si falla Reactor o SUN, sigue con el resto y termina con resultado 2: esa parte queda con lo del día anterior. Ninguna falla manda mail. Si a las 08:00 no está abierta la sesión de la cuenta de la tarea (la VM cierra las sesiones desconectadas a las 2 horas), ese día no corre y el tablero sigue con los datos del día anterior",
+      "donde_mirar": "data\\sync_y_alertas.log (la corrida de hoy) y data\\sync_y_alertas_anterior.log; en el Programador de tareas, el último resultado de WurthAlertas: 0 anduvo todo, 1 falló MSPA, 2 falló otro paso",
+      "estado": "prendida (ya corría el 21/11/2026); el registro y el resultado 2, desde el cambio del 30/11/2026"
+    },
+    {
+      "nombre": "El snapshot mensual de puntajes",
+      "que_hace": "scripts\\snapshot_mensual.py (Python de 64 bits, paso 5 de la corrida diaria): calcula con el motor (src/score_engine.py) el puntaje de cada vendedor al cierre del mes anterior y lo guarda en score_historico, reemplazando el de ese mes. Corre todos los días, así el mes se completa con lo que llega después a las bases",
+      "cuando": "todos los días a las 08:00, después de los sync",
+      "tarea": "WurthAlertas (scripts\\sync_y_alertas.bat)",
+      "cuenta": "la cuenta de la tarea",
+      "lee": "data\\wurth.db (nada de afuera)",
+      "genera": "la tabla score_historico de data\\wurth.db, un período por mes",
+      "afecta_a": "el «Δ mes» de Inicio y de Supervisor, la evolución de Vendedor, las pantallas Precisión y Aprendizaje y scripts\\validar_pesos.py",
+      "si_falla": "la corrida sigue con las alertas y termina con resultado 2; el mes queda con el último snapshot bueno y se rehace al otro día. No manda mail. Si falló MSPA, ese día no corre",
+      "donde_mirar": "data\\sync_y_alertas.log (paso 5/6)",
+      "estado": "prendida"
+    },
+    {
+      "nombre": "Las alertas por mail de vendedores críticos",
+      "que_hace": "scripts\\enviar_alertas.py (Python de 64 bits, paso 6 de la corrida diaria): calcula los puntajes, toma los vendedores que pasaron a crítico o siguen críticos hace 7 días o más (hasta 20, los de mayor puntaje) y manda un solo mail con el Outlook clásico de la sesión, por COM (si no está abierto, lo abre en segundo plano). Anota en data\\estado_alertas.json de quién avisó, para no repetirlo antes de 7 días",
+      "cuando": "todos los días a las 08:00, al final de la corrida diaria; manda el mail solo si hay de quién avisar",
+      "tarea": "WurthAlertas (scripts\\sync_y_alertas.bat)",
+      "cuenta": "la cuenta de la tarea, con su Outlook: sin clave ni SMTP (el correo de la empresa tiene el SMTP cerrado)",
+      "lee": "data\\wurth.db, data\\estado_alertas.json y claves\\.env (ALERT_TO: a quién va el mail)",
+      "genera": "el mail; data\\estado_alertas.json (cuándo se avisó de cada vendedor)",
+      "afecta_a": "quienes reciben el mail (ALERT_TO); el tablero no cambia",
+      "si_falla": "si el mail no sale, no anota nada en data\\estado_alertas.json: la corrida del otro día lo vuelve a mandar, y esta termina con resultado 2. Si en claves\\.env falta ALERT_TO, SMTP_USER o SMTP_PWD (el mail sale por Outlook, pero el script los pide), no manda nada y no da error: el registro dice «Sin canales de alerta configurados». Si falló MSPA, ese día no corre",
+      "donde_mirar": "data\\sync_y_alertas.log (paso 6/6: de cuántos vendedores avisó y a quién) y data\\estado_alertas.json",
+      "estado": "prendida"
+    },
+    {
+      "nombre": "La vigilancia de las tareas propias",
+      "que_hace": "scripts\\tareas_propias.py --avisar (paso 1 de la corrida diaria): mira qué ejecutan WurthAlertasTablero y WurthAlertas y con qué cuenta (solo lee: nunca crea, cambia ni para una tarea) y lo compara con lo que declara este PROYECTO.json; si una cambió o no está, le manda un mail a Sistemas (AVISOS_TO) con el Outlook de la sesión. El supervisor del tablero lo intenta cada 30 minutos, pero LOCAL SERVICE no ve las tareas del Programador y anota «no se pudo leer»",
+      "cuando": "todos los días a las 08:00, antes de los sync; y cada 30 minutos desde el supervisor del tablero",
+      "tarea": "WurthAlertas (el intento cada 30 minutos, dentro de WurthAlertasTablero)",
+      "cuenta": "la cuenta de la tarea; en el intento del supervisor, LOCAL SERVICE",
+      "lee": "el Programador de tareas (Get-ScheduledTask, solo lectura) y claves\\.env (AVISOS_TO)",
+      "genera": "data\\tareas_propias.json (la última revisión, de la corrida o del supervisor) y, si una tarea cambió o no está, el mail a Sistemas",
+      "afecta_a": "Sistemas, que recibe el aviso; no frena la corrida ni toca las tareas",
+      "si_falla": "si no puede leer las tareas o mandar el mail, lo anota y la corrida sigue; termina con resultado 2 si una tarea cambió, no está o no se pudo leer",
+      "donde_mirar": "data\\sync_y_alertas.log (paso 1/6: lo que vio la corrida); data\\vigilante.log (las líneas «tareas de alerta»)",
+      "estado": "prendida desde el 25/11/2026"
+    }
+  ],
   "bases": [
     {
       "base": "MSPA (Informix)",
@@ -126,6 +195,7 @@
   "datos_de_personas": [
     "data/wurth.db (los vendedores, sus ventas y sus puntajes de riesgo)",
     "data/estado_alertas.json, data/*.csv y data/*.txt (las salidas de los diagnósticos y de los scripts de exploración, con filas de muestra)",
+    "data/sync_y_alertas.log y data/sync_y_alertas_anterior.log (la salida de la corrida diaria: los vendedores de los que avisó el mail, su supervisor y a quién fue)",
     "scripts/vart_diagnostico.csv y los *_estructura.txt de la carpeta del proyecto: salidas viejas, de antes de que fueran a data/"
   ],
   "archivos_entre_proyectos": [],

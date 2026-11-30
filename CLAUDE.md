@@ -82,7 +82,8 @@ alerta-de-fluctuacion/
 ├── tests/                                ← python -m unittest discover -s tests (sin pyodbc ni bases)
 └── data/
     ├── wurth.db                          ← SQLite local (NO commitear — en .gitignore)
-    └── estado_alertas.json               ← timestamps de última alerta por vendedor (NO commitear)
+    ├── estado_alertas.json               ← timestamps de última alerta por vendedor (NO commitear)
+    └── sync_y_alertas.log                ← lo que mostró la última corrida diaria (NO commitear)
 ```
 
 ---
@@ -747,6 +748,21 @@ snapshot → alertas (Python 64-bit, con pywin32). `scripts/programar_alertas.ba
 registra la tarea diaria en el Programador de Windows (con `/IT`: corre en la sesión
 interactiva, necesario para Outlook COM y los DSN del usuario).
 
+**Registro de la corrida diaria (desde el 30/11):** lo que muestra cada paso queda en
+`data\sync_y_alertas.log`, y el de la corrida anterior en `data\sync_y_alertas_anterior.log`
+(antes iba a una ventana que se cerraba sola). El bat sale con **0** si anduvo todo, **1** si
+falló MSPA (corta ahí: no corre nada más) y **2** si terminó pero falló algún paso: es el
+«Resultado de la última ejecución» de WurthAlertas. Pone `PYTHONIOENCODING=utf-8` porque, con la
+salida en un archivo, Python escribe en cp1252 y los sync imprimen `→`, `─` y `✓`, que ahí no
+entran: sin eso fallarían. `tests/test_proyecto_json.py` controla que cada paso vaya al registro.
+
+**Lo que corre solo está declarado en `corridas` de `PROYECTO.json`** (pedido del mariscal del
+30/11: el mapa lo muestra en «Qué corre solo», para que Sistemas encuentre de dónde viene un
+problema). Al cambiar un paso de la corrida diaria o del tablero, actualizarlo ahí:
+`tests/test_proyecto_json.py` falla si un script nombrado no existe, si los pasos del bat no
+coinciden con los declarados o si algo no entra entero en el mapa (sin IP, mails, direcciones
+de internet ni rutas del perfil de nadie).
+
 ---
 
 ## Problemas conocidos y sus soluciones
@@ -776,8 +792,12 @@ Entradas huérfanas en `score_historico` de vendedores que ya no salen del motor
 `scripts/diagnostico_chequeo.bat` para identificar la fila y re-correr el backfill.
 
 ### Dashboard muestra datos viejos
-Verificar que `sync_y_alertas.bat` corrió recientemente. Revisar
-`data/estado_alertas.json` para ver el timestamp. El caché de Streamlit es 5 min (TTL=300).
+Verificar que `sync_y_alertas.bat` corrió recientemente: `data\sync_y_alertas.log` (la última
+corrida, con fecha y hora en cada paso) y el resultado de WurthAlertas en el Programador de tareas
+(0 bien, 1 falló MSPA, 2 falló otro paso). Si no hay registro de hoy, la tarea no corrió: a las
+08:00 no estaba abierta la sesión de su cuenta (la VM cierra las desconectadas a las 2 horas).
+El «Actualizado» del encabezado es la hora en que el tablero leyó la base, no la del último sync.
+El caché de Streamlit es 5 min (TTL=300).
 
 ### Login no navega al hacer click en "Ingresar"
 El iframe de `st.components.v1.html()` bloquea `window.parent.location`. La solución
